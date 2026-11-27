@@ -1,0 +1,51 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <GameDir>C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers2\Game2</GameDir>
+    <OutputPath>bin\Release\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Lib.Harmony" Version="2.3.3">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+
+    <Reference Include="Game2.Simulation">
+      <HintPath>$(GameDir)\Game2.Simulation.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.Core">
+      <HintPath>$(GameDir)\VRage.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.Core.Game">
+      <HintPath>$(GameDir)\VRage.Core.Game.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.DCS">
+      <HintPath>$(GameDir)\VRage.DCS.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.Game">
+      <HintPath>$(GameDir)\VRage.Game.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.Library">
+      <HintPath>$(GameDir)\VRage.Library.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.UI">
+      <HintPath>$(GameDir)\VRage.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="$(GameDir)\Avalonia*.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
