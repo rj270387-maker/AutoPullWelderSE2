@@ -16,9 +16,9 @@
 ---
 
 ### Screenshots / Скриншоты:
-![Screenshot 1](2026-11-27%2020-57-43.png)
-![Screenshot 2](2026-11-27%2020-58-39.png)
-![Screenshot 3](2026-11-27%2020-58-49.png)
+![Screenshot 1](2026-11-27_20-57-43.png)
+![Screenshot 2](2026-11-27_20-58-39.png)
+![Screenshot 3](2026-11-27_20-58-49.png)
 
 ---
 
