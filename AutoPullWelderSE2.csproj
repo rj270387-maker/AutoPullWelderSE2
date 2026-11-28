@@ -5,7 +5,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <LangVersion>latest</LangVersion>
-    <GameDir>C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers2\Game2</GameDir>
+    <GameDir>D:\SteamLibrary\steamapps\common\SpaceEngineers2\Game2</GameDir>
     <OutputPath>bin\Release\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>

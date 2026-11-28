@@ -1,6 +1,5 @@
     using System;
 using System.Collections;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -15,19 +14,39 @@ using HarmonyLib;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.Game2.Simulation.WorldObjects.Tools;
+using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Components;
 using Keen.VRage.Core.Plugins;
 using Keen.VRage.DCS.Components;
 using Keen.VRage.Library.Definitions;
 using Keen.VRage.Library.Mathematics;
 using Keen.VRage.Library.Memory;
+using Keen.VRage.Library.Utils;
 
 namespace AutoPullWelderSE2
 {
     public class Plugin : IPlugin
     {
         public static Plugin Instance { get; private set; }
-        private static readonly string LogPath = Path.Combine(AppContext.BaseDirectory, "AutoPullWelder.log");
+        private static readonly string LogPath = ResolveLogPath();
+
+        private static string ResolveLogPath()
+        {
+            try
+            {
+                string appData = Singleton<VRageCore>.Instance?.AppDataPath;
+                if (!string.IsNullOrWhiteSpace(appData))
+                {
+                    Directory.CreateDirectory(appData);
+                    return Path.Combine(appData, "AutoPullWelderSE2.log");
+                }
+            }
+            catch { }
+
+            string fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SpaceEngineers2", "Plugins");
+            try { Directory.CreateDirectory(fallback); } catch { }
+            return Path.Combine(fallback, "AutoPullWelderSE2.log");
+        }
 
         public Plugin()
         {
@@ -70,26 +89,74 @@ namespace AutoPullWelderSE2
             }
         }
     }
-
-    [HarmonyPatch(typeof(InventoryComponent))]
-    public static class InventoryRegistryPatch
+    internal static class LocalPlayerHelper
     {
-        public static readonly ConcurrentDictionary<InventoryComponent, byte> AllInventories = new();
+        private const BindingFlags AllFlags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
 
-        [HarmonyPatch(nameof(InventoryComponent.CountItem))]
-        [HarmonyPostfix]
-        static void OnCountItem(InventoryComponent __instance)
+        public static Entity GetLocalControlledEntity()
         {
-            if (__instance != null)
-                AllInventories.TryAdd(__instance, 0);
+            try
+            {
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    Type sessionType = null;
+                    try { sessionType = asm.GetTypes().FirstOrDefault(t => t.Name == "GameSession" || t.Name == "MySession" || t.Name == "Session"); } catch { continue; }
+                    if (sessionType == null) continue;
+
+                    object inst = GetMember(sessionType, null, "Static") ?? GetMember(sessionType, null, "Instance") ?? GetMember(sessionType, null, "Current");
+                    if (inst == null) continue;
+
+                    object player = GetMember(sessionType, inst, "LocalPlayer") ?? GetMember(sessionType, inst, "Player");
+                    if (player == null) continue;
+
+                    object ctrl = GetMember(player.GetType(), player, "ControlledEntity") ?? GetMember(player.GetType(), player, "Character") ?? GetMember(player.GetType(), player, "Entity");
+                    if (ctrl is Entity ent) return ent;
+                    if (ctrl != null && GetMember(ctrl.GetType(), ctrl, "Entity") is Entity inner) return inner;
+                }
+            }
+            catch { }
+            return null;
         }
 
-        [HarmonyPatch(nameof(InventoryComponent.GetAllRelatedInventories))]
-        [HarmonyPostfix]
-        static void OnGetRelated(InventoryComponent __instance)
+        public static bool IsCreativeOrRawMode(IntegrityToolComponent tool)
         {
-            if (__instance != null)
-                AllInventories.TryAdd(__instance, 0);
+            try
+            {
+                if (tool != null)
+                {
+                    object mode = GetMember(tool.GetType(), tool, "WeldMode") ?? GetMember(tool.GetType(), tool, "Mode") ?? GetMember(tool.GetType(), tool, "CurrentMode");
+                    if (mode != null && mode.ToString().IndexOf("Raw", StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                }
+
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    Type secretsType = null;
+                    try { secretsType = asm.GetTypes().FirstOrDefault(t => t.Name == "SecretsOfTheWorld"); } catch { continue; }
+                    if (secretsType == null) continue;
+
+                    object inst = GetMember(secretsType, null, "Instance") ?? GetMember(secretsType, null, "Static") ?? GetMember(secretsType, null, "Current");
+                    if (inst == null) continue;
+
+                    object isCreative = GetMember(secretsType, inst, "IsCreativeMode") ?? GetMember(secretsType, inst, "CreativeMode") ?? GetMember(secretsType, inst, "IsCreative");
+                    if (isCreative is bool b && b) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static object GetMember(Type t, object target, string name)
+        {
+            while (t != null)
+            {
+                var p = t.GetProperty(name, AllFlags);
+                if (p != null && p.GetIndexParameters().Length == 0) return p.GetValue(target);
+                var f = t.GetField(name, AllFlags);
+                if (f != null) return f.GetValue(target);
+                t = t.BaseType;
+            }
+            return null;
         }
     }
 
@@ -116,7 +183,16 @@ namespace AutoPullWelderSE2
                 if (playerInventory == null)
                     return;
 
-                InventoryRegistryPatch.AllInventories.TryAdd(playerInventory, 0);
+                if (LocalPlayerHelper.IsCreativeOrRawMode(__instance))
+                    return;
+
+                Entity localEntity = LocalPlayerHelper.GetLocalControlledEntity();
+                if (localEntity != null)
+                {
+                    Entity toolOwner = playerInventory.Entity ?? __instance.Entity;
+                    if (toolOwner != null && toolOwner != localEntity)
+                        return;
+                }
 
                 int reservedTypeCount = 0;
                 for (int i = 0; i < reservedItems.Length; i++)
@@ -176,25 +252,6 @@ namespace AutoPullWelderSE2
             {
                 if (TryPullFromSingleInventory(related, playerInventory, itemDef, ref remaining, checkedInventories))
                     return;
-            }
-
-            var currentScene = playerInventory.Entity?.Scene ?? tool.Entity?.Scene;
-            foreach (var inv in InventoryRegistryPatch.AllInventories.Keys)
-            {
-                if (inv == null || inv.Entity == null)
-                    continue;
-
-                if (currentScene != null && inv.Entity.Scene != currentScene)
-                    continue;
-
-                if (TryPullFromSingleInventory(inv, playerInventory, itemDef, ref remaining, checkedInventories))
-                    return;
-
-                foreach (var related in inv.GetAllRelatedInventories())
-                {
-                    if (TryPullFromSingleInventory(related, playerInventory, itemDef, ref remaining, checkedInventories))
-                        return;
-                }
             }
         }
 
@@ -481,11 +538,6 @@ namespace AutoPullWelderSE2
                 _timer.Stop();
                 (_card.Parent as Panel)?.Children.Remove(_card);
                 _targetPanel = null;
-            }
-            private void Detach()
-            {
-                _timer.Stop();
-                (_card.Parent as Panel)?.Children.Remove(_card);
             }
 
             private void SafeTick()
@@ -882,15 +934,23 @@ namespace AutoPullWelderSE2
                     }
                 }
 
-                foreach (var inv in InventoryRegistryPatch.AllInventories.Keys)
+                var playerInventories = new HashSet<InventoryComponent>();
+                Entity localEntity = LocalPlayerHelper.GetLocalControlledEntity();
+                if (localEntity != null)
                 {
-                    CountInventory(inv);
-                    if (inv != null)
+                    foreach (var comp in localEntity.Components)
                     {
-                        foreach (var rel in inv.GetAllRelatedInventories())
-                            CountInventory(rel);
+                        if (comp is InventoryComponent inv)
+                        {
+                            playerInventories.Add(inv);
+                            foreach (var rel in inv.GetAllRelatedInventories())
+                                if (rel != null) playerInventories.Add(rel);
+                        }
                     }
                 }
+
+                foreach (var inv in playerInventories)
+                    CountInventory(inv);
 
                 _rows.Children.Clear();
                 _rows.Children.Add(new TextBlock
@@ -990,3 +1050,5 @@ namespace AutoPullWelderSE2
         }
     }
 }
+
+
