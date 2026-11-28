@@ -4,3 +4,7 @@ obj/
 .vscode/
 *.user
 *.log
+
+Directory.Build.props
+
+Directory.Build.props
