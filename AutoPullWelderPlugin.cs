@@ -1,4 +1,4 @@
-    using System;
+﻿    using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -160,6 +160,125 @@ namespace AutoPullWelderSE2
         }
     }
 
+        [HarmonyPatch]
+    public static class InventoryRegistryPatch
+    {
+        private static readonly HashSet<InventoryComponent> ActiveInventories = new();
+        private static readonly object Sync = new();
+        private static bool _sceneScanned;
+
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            var names = new[] { "OnAddedToScene", "OnAddedToWorld", "Init", "Deserialize", "OnLoaded" };
+            foreach (var name in names)
+            {
+                foreach (var m in typeof(InventoryComponent).GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                {
+                    if (m.Name == name && !m.IsAbstract && !m.ContainsGenericParameters)
+                        yield return m;
+                }
+            }
+        }
+
+        static void Postfix(InventoryComponent __instance)
+        {
+            Register(__instance);
+        }
+
+        public static void Register(InventoryComponent inv)
+        {
+            if (inv == null) return;
+            lock (Sync)
+            {
+                ActiveInventories.Add(inv);
+                foreach (var rel in inv.GetAllRelatedInventories())
+                    if (rel != null) ActiveInventories.Add(rel);
+            }
+        }
+
+        public static List<InventoryComponent> GetSnapshot(Entity playerEntity)
+        {
+            if (!_sceneScanned && playerEntity?.Scene != null)
+            {
+                _sceneScanned = true;
+                ScanSceneOnce(playerEntity.Scene);
+            }
+
+            lock (Sync)
+            {
+                ActiveInventories.RemoveWhere(i => i == null || i.Entity == null);
+                return ActiveInventories.ToList();
+            }
+        }
+
+        private static void ScanSceneOnce(object scene)
+        {
+            try
+            {
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                var visited = new HashSet<object>();
+
+                void InspectObject(object obj, int depth)
+                {
+                    if (obj == null || depth > 4 || !visited.Add(obj)) return;
+
+                    if (obj is InventoryComponent inv)
+                    {
+                        Register(inv);
+                        return;
+                    }
+
+                    if (obj is Entity ent)
+                    {
+                        foreach (var comp in ent.Components)
+                            if (comp is InventoryComponent cInv) Register(cInv);
+                        return;
+                    }
+
+                    if (obj is IEnumerable seq && obj is not string)
+                    {
+                        int count = 0;
+                        foreach (var item in seq)
+                        {
+                            if (++count > 2000) break;
+                            if (item is InventoryComponent sInv) Register(sInv);
+                            else if (item is Entity sEnt) InspectObject(sEnt, depth + 1);
+                            else if (item != null && item.GetType().Name.StartsWith("KeyValuePair"))
+                            {
+                                var val = item.GetType().GetProperty("Value")?.GetValue(item);
+                                InspectObject(val, depth + 1);
+                            }
+                        }
+                        return;
+                    }
+
+                    Type t = obj.GetType();
+                    if (t.IsPrimitive || t == typeof(string) || t.IsEnum) return;
+
+                    foreach (var f in t.GetFields(flags))
+                    {
+                        string fn = f.Name;
+                        if (fn.IndexOf("Entit", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            fn.IndexOf("Invent", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            fn.IndexOf("Component", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            fn.IndexOf("Grid", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            fn.IndexOf("World", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            InspectObject(f.GetValue(obj), depth + 1);
+                        }
+                    }
+                }
+
+                InspectObject(scene, 0);
+                Plugin.Log($"Scene initial scan complete. Registered inventories: {ActiveInventories.Count}");
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log($"Scene scan error: {ex.Message}");
+            }
+        }
+    }
+
     [HarmonyPatch(typeof(IntegrityToolComponent), "SecureItemForWeld")]
     public static class SecureItemForWeldPatch
     {
@@ -253,6 +372,16 @@ namespace AutoPullWelderSE2
                 if (TryPullFromSingleInventory(related, playerInventory, itemDef, ref remaining, checkedInventories))
                     return;
             }
+
+            Entity playerEnt = playerInventory.Entity ?? tool?.Entity;
+            if (playerEnt != null)
+            {
+                foreach (var inv in FindNearbyAccessibleInventories(playerEnt, 100.0))
+                {
+                    if (TryPullFromSingleInventory(inv, playerInventory, itemDef, ref remaining, checkedInventories))
+                        return;
+                }
+            }
         }
 
         private static bool TryPullFromEntityAndNetwork(
@@ -308,6 +437,52 @@ namespace AutoPullWelderSE2
             }
 
             return remaining <= FixedPoint.Zero;
+        }
+
+        private static IEnumerable<InventoryComponent> FindNearbyAccessibleInventories(Entity playerEntity, double maxDistance)
+        {
+            var result = new List<InventoryComponent>();
+            try
+            {
+                foreach (var invItem in InventoryRegistryPatch.GetSnapshot(playerEntity))
+                {
+                    Entity ent = invItem?.Entity;
+                    if (ent == null || ent == playerEntity)
+                        continue;
+
+                    if (!HasAccessToEntity(ent, playerEntity))
+                        continue;
+
+                    result.Add(invItem);
+                    foreach (var rel in invItem.GetAllRelatedInventories())
+                        if (rel != null) result.Add(rel);
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log($"Nearby inventory scan error: {ex.Message}");
+            }
+            return result;
+        }
+
+        private static bool HasAccessToEntity(Entity target, Entity player)
+        {
+            try
+            {
+                var accessMethod = target.GetType().GetMethod("CanAccess", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (accessMethod != null)
+                {
+                    var pars = accessMethod.GetParameters();
+                    if (pars.Length == 1 && pars[0].ParameterType.IsInstanceOfType(player))
+                        return Convert.ToBoolean(accessMethod.Invoke(target, new object[] { player }));
+                }
+
+                string name = target.ToString() ?? "";
+                if (name.IndexOf("Delivery", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return false;
+            }
+            catch { }
+            return true;
         }
     }
 
