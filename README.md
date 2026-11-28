@@ -22,13 +22,29 @@
 
 ---
 
-### Installation / Установка:
-1. Download `AutoPullWelderSE2.dll` from the **[Releases]((https://github.com/rj270387-maker/AutoPullWelderSE2/releases))** page.  
-  *Скачайте `AutoPullWelderSE2.dll` со страницы **[Releases]((https://github.com/rj270387-maker/AutoPullWelderSE2/releases))**.*
-2. Place the `.dll` file into your `Pulsar\Modern\Local\` folder.  
-   *Поместите файл `.dll` в папку `Pulsar\Modern\Local\`.*
-3. Enable the plugin in the **Pulsar (`Modern.exe`)** launcher and start Space Engineers 2.  
-   *Включите плагин в лаунчере **Pulsar (`Modern.exe`)** и запустите игру.*
+## Installation / Установка
+
+### Option 1: Via Pulsar Launcher (Recommended / Рекомендуемый способ)
+1. Launch **Pulsar** (`Modern.exe`) for Space Engineers 2.
+2. Open the **Plugins / PluginHub** list and search for **`AutoPullWelder & Blueprint Checker`**.
+3. Check the box next to the plugin, click **Save / Apply**, and start the game.
+
+*(Русский)*
+1. Запустите лаунчер **Pulsar** (`Modern.exe`) для Space Engineers 2.
+2. Откройте список плагинов (**PluginHub**) и найдите **`AutoPullWelder & Blueprint Checker`**.
+3. Поставьте галочку напротив плагина, нажмите **Сохранить (Save)** и запустите игру.
+
+---
+
+### Option 2: Manual Installation (Ручная установка из Releases)
+1. Download the latest `AutoPullWelderSE2.dll` from the **[Releases](https://github.com/rj270387-maker/AutoPullWelderSE2/releases)** page.
+2. Copy `AutoPullWelderSE2.dll` into your Pulsar local plugins folder (e.g. `Pulsar\Plugins\Local\`).
+3. Enable the plugin in Pulsar and launch Space Engineers 2.
+
+*(Русский)*
+1. Скачайте актуальный файл `AutoPullWelderSE2.dll` со страницы **[Releases](https://github.com/rj270387-maker/AutoPullWelderSE2/releases)**.
+2. Скопируйте `AutoPullWelderSE2.dll` в папку локальных плагинов Pulsar (например, `Pulsar\Plugins\Local\`).
+3. Включите плагин в списке Pulsar и запустите Space Engineers 2.
 
 ---
 
