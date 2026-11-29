@@ -97,11 +97,27 @@ namespace AutoPullWelderSE2
             Log(message);
         }
     }
-    internal static class Se2SessionHelper
+        internal static class Se2SessionHelper
     {
-        private static readonly FieldInfo SceneSessionField =
-            typeof(Scene).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-                .FirstOrDefault(f => f.FieldType == typeof(Session));
+        public static ClientPlayersSessionComponent ClientPlayers;
+        public static PermissionsSessionComponent GetPermissions()
+        {
+            var cpEntity = ClientPlayers?.Entity;
+            if (cpEntity == null) return null;
+            foreach (var comp in cpEntity.Components)
+            {
+                if (comp is PermissionsSessionComponent p)
+                    return p;
+            }
+            return null;
+        }
+
+        private static readonly FieldInfo ToolGameModeField =
+            AccessTools.Field(typeof(IntegrityToolComponent), "_gameMode");
+
+        private static readonly FieldInfo ControllerControlledField =
+            typeof(PlayerControllerComponent).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                .FirstOrDefault(f => f.FieldType == typeof(Entity));
 
         private static readonly PropertyInfo ToolInventoryProp =
             AccessTools.Property(typeof(IntegrityToolComponent), "Inventory");
@@ -121,53 +137,15 @@ namespace AutoPullWelderSE2
         public static InventoryComponent GetToolInventory(IntegrityToolComponent tool) =>
             ToolInventoryProp?.GetValue(tool) as InventoryComponent;
 
-        private static readonly FieldInfo ToolGameModeField =
-            AccessTools.Field(typeof(IntegrityToolComponent), "_gameMode");
-
-        private static readonly FieldInfo ControllerControlledField =
-            typeof(PlayerControllerComponent).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-                .FirstOrDefault(f => f.FieldType == typeof(Entity));
-
-        private static WeakReference<Session> _lastSession = new(null);
-
-        public static Session ResolveSession(Scene scene)
-        {
-            if (scene != null && SceneSessionField?.GetValue(scene) is Session s && !s.IsUnloading)
-            {
-                _lastSession.SetTarget(s);
-                return s;
-            }
-
-            if (_lastSession.TryGetTarget(out Session cached) && cached != null && !cached.IsUnloading)
-                return cached;
-
-            return null;
-        }
-
-        public static T GetSessionComponent<T>(Session session) where T : Component
-        {
-            Entity sc = session?.SessionComponents;
-            if (sc == null) return null;
-
-            foreach (var comp in sc.Components)
-            {
-                if (comp is T typed)
-                    return typed;
-            }
-            return null;
-        }
-
-        public static bool TryGetLocalPlayer(Session session, out IdentityId identity, out Entity controlledEntity)
+        public static bool TryGetLocalPlayer(out IdentityId identity, out Entity controlledEntity)
         {
             identity = default;
             controlledEntity = null;
-            if (session == null) return false;
+            var cp = ClientPlayers;
+            if (cp == null) return false;
 
-            var clientPlayers = GetSessionComponent<ClientPlayersSessionComponent>(session);
-            if (clientPlayers == null) return false;
-
-            identity = clientPlayers.LocalPlayerIdentity;
-            var controller = clientPlayers.LocalPlayerController;
+            identity = cp.LocalPlayerIdentity;
+            var controller = cp.LocalPlayerController;
             if (controller != null && ControllerControlledField != null)
             {
                 controlledEntity = ControllerControlledField.GetValue(controller) as Entity;
@@ -192,7 +170,7 @@ namespace AutoPullWelderSE2
             return isCharacter && ownership != null && ownership.Owner.Equals(localIdentity);
         }
 
-        public static bool IsCreativeOrRawMode(IntegrityToolComponent tool, Session session, IdentityId localIdentity, Entity playerEntity)
+        public static bool IsCreativeOrRawMode(IntegrityToolComponent tool, IdentityId localIdentity, Entity playerEntity)
         {
             if (tool != null && ToolCurrentModeProp?.GetValue(tool) is IntegrityToolComponent.IntegrityToolMode mode && mode == IntegrityToolComponent.IntegrityToolMode.Raw)
                 return true;
@@ -209,36 +187,56 @@ namespace AutoPullWelderSE2
             return false;
         }
 
-        public static bool HasContainerAccess(PermissionsSessionComponent permissions, Entity containerEntity, IdentityId localIdentity)
+        public static bool HasContainerAccess(Entity containerEntity, IdentityId localIdentity)
         {
-            if (containerEntity == null) return false;
+            if (containerEntity == null || containerEntity.Scene == null) return false;
 
-            string debugName = containerEntity.DebugName ?? containerEntity.ToString() ?? string.Empty;
-            if (debugName.IndexOf("Delivery", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                debugName.IndexOf("Contract", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                debugName.IndexOf("NPC", StringComparison.OrdinalIgnoreCase) >= 0)
+            try
+            {
+                string debugName = containerEntity.DebugName ?? string.Empty;
+                if (debugName.IndexOf("Delivery", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    debugName.IndexOf("Contract", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    debugName.IndexOf("NPC", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return false;
+                }
+
+                var permissions = GetPermissions();
+                if (permissions == null)
+                    return true;
+
+                var owner = PermGetOwnerMethod?.Invoke(permissions, new object[] { containerEntity }) as IdentityId?;
+                if (!owner.HasValue)
+                    return true;
+
+                bool hasOwner = PermHasOwnerAccessMethod?.Invoke(permissions, new object[] { owner, localIdentity }) is bool b1 && b1;
+                bool isFriend = PermIsFriendlyMethod?.Invoke(permissions, new object[] { localIdentity, containerEntity }) is bool b2 && b2;
+                return hasOwner || isFriend;
+            }
+            catch
             {
                 return false;
             }
-
-            if (permissions == null)
-                return true;
-
-            var owner = PermGetOwnerMethod?.Invoke(permissions, new object[] { containerEntity }) as IdentityId?;
-            if (!owner.HasValue)
-                return true;
-
-            bool hasOwner = PermHasOwnerAccessMethod?.Invoke(permissions, new object[] { owner, localIdentity }) is bool b1 && b1;
-            bool isFriend = PermIsFriendlyMethod?.Invoke(permissions, new object[] { localIdentity, containerEntity }) is bool b2 && b2;
-            return hasOwner || isFriend;
         }
     }
-    [HarmonyPatch]
+
+    [HarmonyPatch(typeof(ClientPlayersSessionComponent), "Init")]
+    public static class ClientPlayersInitPatch
+    {
+        static void Postfix(ClientPlayersSessionComponent __instance)
+        {
+            Se2SessionHelper.ClientPlayers = __instance;
+            Plugin.Log("ClientPlayersSessionComponent initialized.");
+        }
+    }
+
+    
+
+ [HarmonyPatch]
     public static class InventoryRegistryPatch
     {
         private static readonly HashSet<InventoryComponent> ActiveInventories = new();
         private static readonly object Sync = new();
-        private static Scene _scannedScene;
 
         private static IEnumerable<MethodBase> TargetMethods()
         {
@@ -271,40 +269,79 @@ namespace AutoPullWelderSE2
             }
         }
 
-        public static List<InventoryComponent> GetSnapshot(Session session)
+        private static List<InventoryComponent> _cachedList = new();
+        private static long _lastCacheTickMs;
+
+        public static void InvalidateCache() { _lastCacheTickMs = 0; } public static List<InventoryComponent> GetSnapshot()
         {
-            Scene scene = session?.Scene;
-            if (session != null && scene != null && _scannedScene != scene)
-            {
-                _scannedScene = scene;
-                ScanSessionEntitiesOnce(session);
-            }
+            long now = Environment.TickCount64;
+            if (now - _lastCacheTickMs < 500 && _cachedList.Count > 0)
+                return _cachedList;
 
             lock (Sync)
             {
+                _lastCacheTickMs = now;
                 ActiveInventories.RemoveWhere(i => i == null || i.Entity == null || i.Entity.Scene == null);
-                return ActiveInventories.ToList();
+                _cachedList = ActiveInventories.ToList();
+                return _cachedList;
             }
         }
+    }
 
-        private static void ScanSessionEntitiesOnce(Session session)
+    [HarmonyPatch(typeof(IntegrityToolComponent), "TryMaterializeBlock")]
+    public static class TryMaterializeBlockPatch
+    {
+        static void Prefix(IntegrityToolComponent __instance)
         {
             try
             {
-                foreach (var ent in session.Entities)
+                if (__instance == null) return;
+                var playerInventory = Se2SessionHelper.GetToolInventory(__instance);
+                if (playerInventory == null) return;
+
+                Entity toolOwner = playerInventory.Entity ?? __instance.Entity;
+                if (toolOwner == null || toolOwner.Scene == null) return;
+
+                if (!Se2SessionHelper.TryGetLocalPlayer(out IdentityId localIdentity, out Entity controlledEntity))
+                    return;
+                if (!Se2SessionHelper.IsLocalCharacterEntity(toolOwner, localIdentity, controlledEntity))
+                    return;
+                if (Se2SessionHelper.IsCreativeOrRawMode(__instance, localIdentity, toolOwner))
+                    return;
+
+                foreach (var invItem in InventoryRegistryPatch.GetSnapshot())
                 {
-                    if (ent == null) continue;
-                    foreach (var comp in ent.Components)
+                    if (invItem == null || invItem == playerInventory) continue;
+                    try
                     {
-                        if (comp is InventoryComponent inv)
-                            Register(inv);
+                        Entity ent = invItem.Entity;
+                        if (ent == null || ent.Scene == null || ent == toolOwner) continue;
+                        if (!Se2SessionHelper.HasContainerAccess(ent, localIdentity)) continue;
+
+                        var items = invItem.Items;
+                        for (int i = 0; i < items.Length; i++)
+                        {
+                            if (items[i].Amount <= FixedPoint.Zero) continue;
+                            var def = invItem.GetItemDefinition(i);
+                            if (def == null) continue;
+
+                            string name = def.ToString() ?? string.Empty;
+                            if (name.IndexOf("SteelPlate", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                if (playerInventory.CountItem(def) < (FixedPoint)1)
+                                {
+                                    invItem.TransferByDef(playerInventory, def, 0, (FixedPoint)1, true);
+                                    return;
+                                }
+                            }
+                        }
                     }
+                    catch { }
                 }
-                Plugin.Log($"Session entity scan complete. Registered inventories: {ActiveInventories.Count}");
             }
             catch (Exception ex)
             {
-                Plugin.LogOnce("ScanSessionEntitiesOnce", $"Session scan error: {ex.Message}");
+                Plugin.LogOnce("TryMaterializeBlockPrefix", $"Error in TryMaterializeBlock Prefix: {ex.Message}");
             }
         }
     }
@@ -330,27 +367,18 @@ namespace AutoPullWelderSE2
                     return;
 
                 Entity toolOwner = playerInventory.Entity ?? __instance.Entity;
-                Session session = Se2SessionHelper.ResolveSession(toolOwner?.Scene);
-                if (session == null)
+                if (toolOwner == null || toolOwner.Scene == null)
                     return;
 
-                if (!Se2SessionHelper.TryGetLocalPlayer(session, out IdentityId localIdentity, out Entity controlledEntity))
+                if (!Se2SessionHelper.TryGetLocalPlayer(out IdentityId localIdentity, out Entity controlledEntity))
                     return;
 
                 if (!Se2SessionHelper.IsLocalCharacterEntity(toolOwner, localIdentity, controlledEntity))
                     return;
 
-                if (Se2SessionHelper.IsCreativeOrRawMode(__instance, session, localIdentity, toolOwner))
+                if (Se2SessionHelper.IsCreativeOrRawMode(__instance, localIdentity, toolOwner))
                     return;
 
-                if (block?.Entity != null)
-                {
-                    foreach (var comp in block.Entity.Components)
-                    {
-                        if (comp is InventoryComponent)
-                            return;
-                    }
-                }
                 int reservedTypeCount = 0;
                 for (int i = 0; i < reservedItems.Length; i++)
                 {
@@ -358,7 +386,7 @@ namespace AutoPullWelderSE2
                         reservedTypeCount++;
                 }
 
-                FixedPoint prepaid = block?.CountPrepaidItem(requiredItem) ?? (FixedPoint)0;
+                FixedPoint prepaid = block != null ? block.CountPrepaidItem(requiredItem) : (FixedPoint)0;
                 FixedPoint availableNow = prepaid + playerInventory.CountItem(requiredItem);
                 FixedPoint neededForCurrentStep = (FixedPoint)(reservedTypeCount + 1);
 
@@ -366,9 +394,7 @@ namespace AutoPullWelderSE2
                     return;
 
                 FixedPoint missingForStep = neededForCurrentStep - availableNow;
-                var permissions = Se2SessionHelper.GetSessionComponent<PermissionsSessionComponent>(session);
-
-                PullFromAccessibleInventories(session, permissions, localIdentity, toolOwner, playerInventory, requiredItem, missingForStep);
+                PullFromAccessibleInventories(localIdentity, toolOwner, playerInventory, requiredItem, missingForStep);
             }
             catch (Exception ex)
             {
@@ -377,8 +403,6 @@ namespace AutoPullWelderSE2
         }
 
         private static void PullFromAccessibleInventories(
-            Session session,
-            PermissionsSessionComponent permissions,
             IdentityId localIdentity,
             Entity playerEntity,
             InventoryComponent playerInventory,
@@ -388,32 +412,41 @@ namespace AutoPullWelderSE2
             var checkedInventories = new HashSet<InventoryComponent>();
             FixedPoint remaining = amountNeeded;
 
-            foreach (var related in playerInventory.GetAllRelatedInventories())
+            try
             {
-                if (TryPullFromSingleInventory(related, playerInventory, itemDef, ref remaining, checkedInventories))
-                    return;
-            }
-
-            foreach (var invItem in InventoryRegistryPatch.GetSnapshot(session))
-            {
-                Entity ent = invItem?.Entity;
-                if (ent == null || ent == playerEntity)
-                    continue;
-
-                if (!Se2SessionHelper.HasContainerAccess(permissions, ent, localIdentity))
-                    continue;
-
-                if (TryPullFromSingleInventory(invItem, playerInventory, itemDef, ref remaining, checkedInventories))
-                    return;
-
-                foreach (var rel in invItem.GetAllRelatedInventories())
+                foreach (var related in playerInventory.GetAllRelatedInventories())
                 {
-                    if (rel?.Entity != null && Se2SessionHelper.HasContainerAccess(permissions, rel.Entity, localIdentity))
+                    if (TryPullFromSingleInventory(related, playerInventory, itemDef, ref remaining, checkedInventories))
+                        return;
+                }
+            }
+            catch { }
+
+            foreach (var invItem in InventoryRegistryPatch.GetSnapshot())
+            {
+                if (invItem == null || invItem == playerInventory) continue;
+                try
+                {
+                    Entity ent = invItem.Entity;
+                    if (ent == null || ent.Scene == null || ent == playerEntity)
+                        continue;
+
+                    if (!Se2SessionHelper.HasContainerAccess(ent, localIdentity))
+                        continue;
+
+                    if (TryPullFromSingleInventory(invItem, playerInventory, itemDef, ref remaining, checkedInventories))
+                        return;
+
+                    foreach (var rel in invItem.GetAllRelatedInventories())
                     {
-                        if (TryPullFromSingleInventory(rel, playerInventory, itemDef, ref remaining, checkedInventories))
-                            return;
+                        if (rel?.Entity != null && rel.Entity.Scene != null && Se2SessionHelper.HasContainerAccess(rel.Entity, localIdentity))
+                        {
+                            if (TryPullFromSingleInventory(rel, playerInventory, itemDef, ref remaining, checkedInventories))
+                                return;
+                        }
                     }
                 }
+                catch { }
             }
         }
 
@@ -424,7 +457,7 @@ namespace AutoPullWelderSE2
             ref FixedPoint remaining,
             HashSet<InventoryComponent> visited)
         {
-            if (source == null || source == targetPlayerInv || !visited.Add(source))
+            if (source == null || source == targetPlayerInv || source.Entity == null || source.Entity.Scene == null || !visited.Add(source))
                 return false;
 
             if (source.CountItem(itemDef) <= (FixedPoint)0)
@@ -445,7 +478,7 @@ namespace AutoPullWelderSE2
         }
     }
 
-    [HarmonyPatch]
+       [HarmonyPatch]
     public static class BlueprintMaterialWindowPatch
     {
         private const BindingFlags AllFlags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -515,13 +548,17 @@ namespace AutoPullWelderSE2
             Type t = obj.GetType();
             while (t != null)
             {
-                var prop = t.GetProperty(name, AllFlags);
-                if (prop != null && prop.GetIndexParameters().Length == 0)
-                    return prop.GetValue(obj);
+                try
+                {
+                    var prop = t.GetProperty(name, AllFlags);
+                    if (prop != null && prop.GetIndexParameters().Length == 0)
+                        return prop.GetValue(obj);
 
-                var field = t.GetField(name, AllFlags);
-                if (field != null)
-                    return field.GetValue(obj);
+                    var field = t.GetField(name, AllFlags);
+                    if (field != null)
+                        return field.GetValue(obj);
+                }
+                catch { return null; }
 
                 t = t.BaseType;
             }
@@ -549,6 +586,15 @@ namespace AutoPullWelderSE2
             private Panel _targetPanel;
             private object _currentBlueprint;
             private object _activeTask;
+            private static readonly Dictionary<string, (int blockCount, Dictionary<ItemDefinition, long> items)> BlueprintCache = new(StringComparer.OrdinalIgnoreCase);
+
+            private static string GetBlueprintCacheKey(object bp, object model)
+            {
+                object id = GetMemberValue(bp, "Id") ?? GetMemberValue(model, "Id") ?? GetMemberValue(model, "WorkshopId");
+                object name = GetMemberValue(bp, "Name") ?? GetMemberValue(bp, "Title") ?? GetMemberValue(model, "Name") ?? GetMemberValue(model, "Title");
+                string key = $"{id}_{name}".Trim('_');
+                return string.IsNullOrWhiteSpace(key) ? null : key;
+            }
 
             public MaterialCheckCard(Control host)
             {
@@ -556,7 +602,7 @@ namespace AutoPullWelderSE2
                 _card = new Border
                 {
                     Width = 385.0,
-                    MaxHeight = 455.0,
+                    MaxHeight = 482.0,
                     HorizontalAlignment = HorizontalAlignment.Left,
                     VerticalAlignment = VerticalAlignment.Top,
                     Margin = new Thickness(455, 134, 0, 0),
@@ -578,40 +624,28 @@ namespace AutoPullWelderSE2
             }
             private void UpdateAdaptiveLayout(Control detailsScreen)
             {
-                if (_targetPanel == null || detailsScreen == null) return;
+                if (_targetPanel == null) return;
 
                 double panelWidth = _targetPanel.Bounds.Width;
                 double panelHeight = _targetPanel.Bounds.Height;
                 if (panelWidth <= 0 || panelHeight <= 0) return;
 
-                var previewControl = detailsScreen.GetVisualDescendants()
-                    .OfType<Control>()
-                    .FirstOrDefault(c => c.Bounds.Width > 350 && c.Bounds.Width < panelWidth * 0.65 &&
-                                         c.Bounds.Height > 220 && c.Name != null &&
-                                         (c.Name.Contains("Preview", StringComparison.OrdinalIgnoreCase) ||
-                                          c.Name.Contains("Image", StringComparison.OrdinalIgnoreCase) ||
-                                          c.Name.Contains("Media", StringComparison.OrdinalIgnoreCase)));
-
-                if (previewControl != null)
-                {
-                    var pos = previewControl.TranslatePoint(new Point(0, 0), _targetPanel);
-                    if (pos.HasValue && pos.Value.X > _card.Width + 20)
-                    {
-                        _card.Margin = new Thickness(
-                            Math.Max(16, pos.Value.X - _card.Width - 10),
-                            Math.Max(60, pos.Value.Y),
-                            0, 0);
-                        return;
-                    }
-                }
-
                 double scaleX = panelWidth / 1920.0;
                 double scaleY = panelHeight / 1080.0;
-                double leftMargin = panelWidth > 1920
-                    ? (panelWidth - 1920.0) / 2.0 + 455.0
-                    : 455.0 * scaleX;
 
-                _card.Margin = new Thickness(Math.Max(20, leftMargin), Math.Max(70, 134.0 * scaleY), 0, 0);
+                double previewLeft = panelWidth > 1920
+                    ? (panelWidth - 1920.0) / 2.0 + 482.0
+                    : 482.0 * scaleX;
+
+                double cardWidth = Math.Min(385.0, Math.Max(260.0, previewLeft - 30.0));
+                _card.Width = cardWidth;
+                _card.Height = 482.0 * scaleY;
+                _card.MaxHeight = 482.0 * scaleY;
+
+                double leftMargin = Math.Max(16.0, previewLeft - cardWidth - 10.0);
+                double topMargin = Math.Max(70.0, 134.0 * scaleY);
+
+                _card.Margin = new Thickness(leftMargin, topMargin, 0, 0);
             }
 
             private void Attach()
@@ -660,7 +694,10 @@ namespace AutoPullWelderSE2
             {
                 try
                 {
+                    if (_host == null || !_host.IsLoaded || _host.GetVisualRoot() == null) return;
                     object dc = _host.DataContext;
+                    if (dc == null) return;
+                    if (dc == null) return;
                     object actionHandler = GetMemberValue(dc, "_actionHandler");
                     var detailsScreen = _host.GetVisualAncestors()
                         .FirstOrDefault(v => v.GetType().Name == "DetailsScreen") as Control;
@@ -673,6 +710,9 @@ namespace AutoPullWelderSE2
                         LastLifetime.TryGetTarget(out lifetime);
                     else
                         LastLifetime.SetTarget(lifetime);
+
+                    if (lifetime == null)
+                        lifetime = detailsScreen?.DataContext ?? (object)System.Threading.CancellationToken.None;
 
                     if (lifetime == null)
                         lifetime = detailsScreen?.DataContext ?? (object)System.Threading.CancellationToken.None;
@@ -704,14 +744,21 @@ namespace AutoPullWelderSE2
                 }
                 catch (Exception ex)
                 {
-                    Plugin.LogOnce("BlueprintCardTick", $"BlueprintCard tick error: {ex.Message}");
+                    Plugin.LogOnce("BlueprintCardTick", $"BlueprintCard tick error: {ex}");
                 }
             }
             private void StartLoadBlueprint(object bp, object lifetime)
             {
-                RenderMessage(IsRussian ? "Считаем детали чертежа..." : "Calculating blueprint materials...", InfoBrush);
-
                 object model = GetMemberValue(bp, "Model");
+                if (model == null) return;
+                string cacheKey = GetBlueprintCacheKey(bp, model);
+                if (cacheKey != null && BlueprintCache.TryGetValue(cacheKey, out var cached))
+                {
+                    RenderCachedResult(cached.blockCount, cached.items);
+                    return;
+                }
+
+                RenderMessage(IsRussian ? "Считаем детали чертежа..." : "Calculating blueprint materials...", InfoBrush);
                 var loadMethod = model?.GetType().GetMethods(AllFlags)
                     .FirstOrDefault(m => m.Name == "TryLoadGridAsync");
 
@@ -788,7 +835,7 @@ namespace AutoPullWelderSE2
                 catch (Exception ex)
                 {
                     _activeTask = null;
-                    Plugin.LogOnce("CheckLoadTask", $"CheckLoadTask error: {ex.Message}");
+                    Plugin.LogOnce("CheckLoadTask", $"CheckLoadTask error: {ex}");
                     RenderMessage(IsRussian ? $"Ошибка чтения: {ex.Message}" : $"Load error: {ex.Message}", MissingBrush);
                 }
             }
@@ -929,6 +976,7 @@ namespace AutoPullWelderSE2
 
                 foreach (var item in items)
                 {
+                    if (item == null) continue;
                     if (item != null && item.GetType().Name.StartsWith("KeyValuePair"))
                     {
                         var valProp = item.GetType().GetProperty("Value");
@@ -944,6 +992,8 @@ namespace AutoPullWelderSE2
 
             private void AnalyzeAndRender(object bundle)
             {
+                object currentModel = GetMemberValue(_currentBlueprint, "Model");
+                string currentCacheKey = GetBlueprintCacheKey(_currentBlueprint, currentModel);
                 var requiredItems = new Dictionary<ItemDefinition, long>();
                 var seen = new HashSet<object>();
                 int blockCount = 0;
@@ -956,7 +1006,7 @@ namespace AutoPullWelderSE2
                     def.GetItemsForProgress(buf, 0f, 1f);
                     for (int i = 0; i < buf.Count; i++)
                     {
-                        var item = buf[i].Item;
+                        if (i >= buf.Count) break; var item = buf[i].Item;
                         long amt = (long)buf[i].Amount;
                         if (item != null && amt > 0)
                         {
@@ -972,11 +1022,12 @@ namespace AutoPullWelderSE2
 
                     foreach (var item2 in ExtractItems(GetMemberValue(entity, "ObjectBuilders")))
                     {
-                        if (item2?.GetType().Name != "HierarchyComponentObjectBuilder")
+                        if (item2 == null || item2.GetType().Name != "HierarchyComponentObjectBuilder")
                             continue;
 
                         foreach (var item3 in ExtractItems(GetMemberValue(item2, "Children")))
                         {
+                            if (item3 == null) continue;
                             object defObj = GetMemberValue(item3, "Definition");
                             CubeBlockDefinition cubeDef = ResolveCubeBlock(defObj);
 
@@ -1007,10 +1058,10 @@ namespace AutoPullWelderSE2
                 }
 
                 object root = GetMemberValue(bundle, "Bundle") ?? bundle;
-                foreach (var rootItem in ExtractItems(GetMemberValue(root, "Builders")))
+                if (root == null) return;
+                foreach (var rootItem in ExtractItems(GetMemberValue(root, "Builders"))) { if (rootItem == null) continue;
                 {
-                    if (ResolveCubeBlock(GetMemberValue(rootItem, "Definition")) == null)
-                        Walk(rootItem);
+                    if (ResolveCubeBlock(GetMemberValue(rootItem, "Definition")) == null) Walk(rootItem); }
                 }
 
                 if (requiredItems.Count == 0)
@@ -1025,28 +1076,73 @@ namespace AutoPullWelderSE2
 
                 void CountInventory(InventoryComponent inv)
                 {
-                    if (inv == null || inv.Entity == null || !visited.Add(inv))
+                    if (inv == null || inv.Entity == null || inv.Entity.Scene == null || !visited.Add(inv))
                         return;
 
-                    foreach (var itemDef in requiredItems.Keys)
+                    try
                     {
-                        long cnt = (long)inv.CountItem(itemDef);
-                        if (cnt > 0)
+                        foreach (var itemDef in requiredItems.Keys)
                         {
-                            availableItems[itemDef] = availableItems.TryGetValue(itemDef, out long cur) ? cur + cnt : cnt;
+                            long cnt = (long)inv.CountItem(itemDef);
+                            if (cnt > 0)
+                            {
+                                availableItems[itemDef] = availableItems.TryGetValue(itemDef, out long cur) ? cur + cnt : cnt;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                InventoryRegistryPatch.InvalidateCache(); if (Se2SessionHelper.TryGetLocalPlayer(out IdentityId localIdentity, out _))
+                {
+                    foreach (var inv in InventoryRegistryPatch.GetSnapshot())
+                    {
+                        if (inv?.Entity != null && Se2SessionHelper.HasContainerAccess(inv.Entity, localIdentity))
+                        {
+                            try { CountInventory(inv); } catch { }
                         }
                     }
                 }
 
-                Session session = Se2SessionHelper.ResolveSession(null);
-                if (session != null && Se2SessionHelper.TryGetLocalPlayer(session, out IdentityId localIdentity, out _))
+                if (currentCacheKey != null)
                 {
-                    var permissions = Se2SessionHelper.GetSessionComponent<PermissionsSessionComponent>(session);
-                    foreach (var inv in InventoryRegistryPatch.GetSnapshot(session))
+                    BlueprintCache[currentCacheKey] = (blockCount, requiredItems);
+                }
+
+                RenderCachedResult(blockCount, requiredItems);
+            }
+
+            private void RenderCachedResult(int blockCount, Dictionary<ItemDefinition, long> requiredItems)
+            {
+                var availableItems = new Dictionary<ItemDefinition, long>();
+                var visited = new HashSet<InventoryComponent>();
+
+                void CountInventory(InventoryComponent inv)
+                {
+                    if (inv == null || inv.Entity == null || inv.Entity.Scene == null || !visited.Add(inv))
+                        return;
+
+                    try
                     {
-                        if (inv?.Entity != null && Se2SessionHelper.HasContainerAccess(permissions, inv.Entity, localIdentity))
+                        foreach (var itemDef in requiredItems.Keys)
                         {
-                            CountInventory(inv);
+                            long cnt = (long)inv.CountItem(itemDef);
+                            if (cnt > 0)
+                            {
+                                availableItems[itemDef] = availableItems.TryGetValue(itemDef, out long cur) ? cur + cnt : cnt;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                InventoryRegistryPatch.InvalidateCache(); if (Se2SessionHelper.TryGetLocalPlayer(out IdentityId localIdentity, out _))
+                {
+                    foreach (var inv in InventoryRegistryPatch.GetSnapshot())
+                    {
+                        if (inv?.Entity != null && Se2SessionHelper.HasContainerAccess(inv.Entity, localIdentity))
+                        {
+                            try { CountInventory(inv); } catch { }
                         }
                     }
                 }
